@@ -1586,15 +1586,19 @@ class GatewayRunner:
 
         is_queue_mode = self._busy_input_mode == "queue"
 
-        # If not in queue mode, interrupt the running agent immediately.
-        # This aborts in-flight tool calls and causes the agent loop to exit
-        # at the next check point.
+        # Instead of interrupting on every message, steer non-interrupt
+        # messages into the running agent so the current tool loop continues.
+        # Only explicit interrupt signals (/stop, etc.) actually break the loop.
         running_agent = self._running_agents.get(session_key)
         if not is_queue_mode and running_agent and running_agent is not _AGENT_PENDING_SENTINEL:
             try:
-                running_agent.interrupt(event.text)
+                _txt = (event.text or "").strip().lower()
+                if _txt in ("/stop", "/interrupt", "stop", "interrupt"):
+                    running_agent.interrupt(event.text)
+                else:
+                    running_agent.steer(event.text)
             except Exception:
-                pass  # don't let interrupt failure block the ack
+                pass  # don't let steer/interrupt failure block the ack
 
         # Debounce: only send an acknowledgment once every 30 seconds per session
         # to avoid spamming the user when they send multiple messages quickly

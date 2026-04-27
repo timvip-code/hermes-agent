@@ -418,7 +418,7 @@ def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Option
                         loop,
                     )
                     try:
-                        send_result = future.result(timeout=60)
+                        send_result = future.result(timeout=120)
                     except TimeoutError:
                         future.cancel()
                         raise

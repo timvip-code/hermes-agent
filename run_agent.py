@@ -7625,12 +7625,18 @@ class AIAgent:
             raw_reasoning_content = getattr(assistant_message, "reasoning_content", None)
             if raw_reasoning_content is not None:
                 msg["reasoning_content"] = _sanitize_surrogates(raw_reasoning_content)
-            elif msg.get("tool_calls") and self._needs_deepseek_tool_reasoning():
+            elif self._needs_deepseek_tool_reasoning():
                 # DeepSeek thinking mode requires reasoning_content on every
-                # assistant tool-call message. Without it, replaying the
-                # persisted message causes HTTP 400. Include empty string
-                # as a defensive compatibility fallback (refs #15250).
+                # assistant message (not just tool-calls). Without it, replaying
+                # the persisted message causes HTTP 400. Include empty string
+                # as a defensive compatibility fallback (refs #15250/#15353).
                 msg["reasoning_content"] = ""
+
+        # Fallback: if reasoning_content attribute doesn't exist on the
+        # response object but we're on DeepSeek thinking mode, inject empty
+        # reasoning_content so the next API call doesn't get HTTP 400.
+        if "reasoning_content" not in msg and self._needs_deepseek_tool_reasoning():
+            msg["reasoning_content"] = ""
 
         if hasattr(assistant_message, 'reasoning_details') and assistant_message.reasoning_details:
             # Pass reasoning_details back unmodified so providers (OpenRouter,
@@ -7750,14 +7756,16 @@ class AIAgent:
             api_msg["reasoning_content"] = normalized_reasoning
             return
 
-        # Providers that require an echoed reasoning_content on every
-        # assistant tool-call turn. Detection logic lives in the per-provider
-        # helpers so both the creation path (_build_assistant_message) and
-        # this replay path stay in sync.
-        if source_msg.get("tool_calls") and (
-            self._needs_kimi_tool_reasoning()
-            or self._needs_deepseek_tool_reasoning()
-        ):
+        # DeepSeek thinking mode requires reasoning_content on EVERY assistant
+        # message (not just tool-calls). Kimi similarly requires it on tool-call
+        # turns. Detection logic lives in the per-provider helpers so both the
+        # creation path (_build_assistant_message) and this replay path stay in
+        # sync.
+        needs_for_all = self._needs_deepseek_tool_reasoning()
+        needs_for_tool_calls = self._needs_kimi_tool_reasoning()
+        if source_msg.get("tool_calls") and needs_for_tool_calls:
+            api_msg["reasoning_content"] = ""
+        elif needs_for_all:
             api_msg["reasoning_content"] = ""
 
     @staticmethod
@@ -9650,8 +9658,17 @@ class AIAgent:
             # Reset per-turn checkpoint dedup so each iteration can take one snapshot
             self._checkpoint_mgr.new_turn()
 
-            # Check for interrupt request (e.g., user sent new message)
+            # Check for interrupt request (e.g., user sent new message).
+            # If a steer message is pending, inject it and continue so the
+            # tool loop doesn't lose context or sub-tasks.
             if self._interrupt_requested:
+                steer_text = self._drain_pending_steer()
+                if steer_text:
+                    messages.append({"role": "user", "content": steer_text})
+                    self._interrupt_requested = False
+                    if not self.quiet_mode:
+                        self._safe_print("\n⏩ Steer received — continuing tool loop...")
+                    continue
                 interrupted = True
                 _turn_exit_reason = "interrupted_by_user"
                 if not self.quiet_mode:

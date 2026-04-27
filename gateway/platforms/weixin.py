@@ -1980,9 +1980,23 @@ async def send_weixin_direct(
     token_store.restore(account_id)
     context_token = token_store.get(account_id, chat_id)
 
+    # CRITICAL: live adapter's aiohttp ClientSession is bound to the
+    # gateway's event loop.  When called from cron delivery (which runs
+    # in a ThreadPoolExecutor + asyncio.run()), we must NOT reuse the
+    # live session — aiohttp raises "Timeout context manager should be
+    # used inside a task" when the session's loop doesn't match the
+    # current running loop.  Same-epoch-loop check is the cheapest tell.
     live_adapter = _LIVE_ADAPTERS.get(resolved_token)
     send_session = getattr(live_adapter, '_send_session', None)
+    _same_loop = False
     if live_adapter is not None and send_session is not None and not send_session.closed:
+        try:
+            _current_loop = asyncio.get_running_loop()
+            _session_loop = getattr(send_session, '_loop', None)
+            _same_loop = _session_loop is not None and _session_loop is _current_loop
+        except RuntimeError:
+            _same_loop = False
+    if live_adapter is not None and send_session is not None and not send_session.closed and _same_loop:
         last_result: Optional[SendResult] = None
         cleaned = live_adapter.format_message(message)
         if cleaned:
