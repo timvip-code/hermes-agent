@@ -483,7 +483,10 @@ async def vision_analyze_tool(
             if blocked:
                 raise PermissionError(blocked["message"])
             logger.info("Downloading image from URL...")
-            temp_dir = Path("./temp_vision_images")
+            import pathlib
+            hermes_dir = pathlib.Path.home() / ".hermes" / "hermes-agent"
+            temp_dir = hermes_dir / "temp_vision_images"
+            temp_dir.mkdir(parents=True, exist_ok=True)
             temp_image_path = temp_dir / f"temp_image_{uuid.uuid4()}.jpg"
             await _download_image(image_url, temp_image_path)
             should_cleanup = True
@@ -534,15 +537,15 @@ async def vision_analyze_tool(
                 "role": "user",
                 "content": [
                     {
-                        "type": "text",
-                        "text": comprehensive_prompt
-                    },
-                    {
                         "type": "image_url",
                         "image_url": {
                             "url": image_data_url
                         }
-                    }
+                    },
+                    {
+                        "type": "text",
+                        "text": comprehensive_prompt
+                    },
                 ]
             }
         ]
@@ -570,7 +573,6 @@ async def vision_analyze_tool(
             "task": "vision",
             "messages": messages,
             "temperature": vision_temperature,
-            "max_tokens": 2000,
             "timeout": vision_timeout,
         }
         if model:
@@ -589,7 +591,7 @@ async def vision_analyze_tool(
                 )
                 image_data_url = _resize_image_for_vision(
                     temp_image_path, mime_type=detected_mime_type)
-                messages[0]["content"][1]["image_url"]["url"] = image_data_url
+                messages[0]["content"][0]["image_url"]["url"] = image_data_url
                 response = await async_call_llm(**call_kwargs)
             else:
                 raise

@@ -1,0 +1,4 @@
+name: siliconflow
+kind: backend
+description: "SiliconFlow image generation — Qwen/Qwen-Image via OpenAI-compatible API"
+version: 1.0.0
