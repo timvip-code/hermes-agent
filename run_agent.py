@@ -8697,18 +8697,30 @@ class AIAgent:
         if source_msg.get("role") != "assistant":
             return
 
+        needs_thinking_pad = (
+            self._needs_kimi_tool_reasoning()
+            or self._needs_deepseek_tool_reasoning()
+        )
+
         # 1. Explicit reasoning_content already set — preserve it verbatim
         # (includes DeepSeek/Kimi's own empty-string placeholder written at
         # creation time, and any valid reasoning content from the same provider).
         existing = source_msg.get("reasoning_content")
         if isinstance(existing, str):
-            api_msg["reasoning_content"] = existing
-            return
-
-        needs_thinking_pad = (
-            self._needs_kimi_tool_reasoning()
-            or self._needs_deepseek_tool_reasoning()
-        )
+            # DeepSeek/Kimi thinking mode: foreign tool-call messages
+            # may carry non-empty reasoning_content from Codex Responses
+            # API that the new provider rejects.  Strip it and let the
+            # remaining cases inject the correct "" placeholder.
+            # DeepSeek's own tool-call messages always have "" (pinned
+            # at creation time), so this only strips foreign leftovers.
+            if (existing
+                and source_msg.get("tool_calls")
+                and self.api_mode == "chat_completions"
+                and needs_thinking_pad):
+                pass  # fall through — inject "" below
+            else:
+                api_msg["reasoning_content"] = existing
+                return
 
         # 2. Cross-provider poisoned history (#15748): on DeepSeek/Kimi,
         # if the source turn has tool_calls AND a 'reasoning' field but no
