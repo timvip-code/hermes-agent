@@ -7491,6 +7491,23 @@ class AIAgent:
                 self._transport_cache.clear()
             self._fallback_activated = True
 
+            # Strip foreign reasoning_content from session messages when
+            # falling back from Codex Responses to Chat Completions.
+            # GPT-5.5 embeds reasoning_content in a format that providers
+            # like deepseek-v4-pro (thinking mode) reject with HTTP 400:
+            # "The reasoning_content in the thinking mode must be passed
+            # back to the API."  Replacing with "" satisfies the
+            # requirement without leaking foreign reasoning chains.
+            if (hasattr(self, '_session_messages')
+                and self.api_mode == "chat_completions"
+                and (self._needs_deepseek_tool_reasoning()
+                     or self._needs_kimi_tool_reasoning())):
+                for msg in self._session_messages:
+                    if isinstance(msg, dict) and msg.get("role") == "assistant":
+                        rc = msg.get("reasoning_content")
+                        if isinstance(rc, str) and rc.strip():
+                            msg["reasoning_content"] = ""
+
             # Honor per-provider / per-model request_timeout_seconds for the
             # fallback target (same knob the primary client uses).  None = use
             # SDK default.
