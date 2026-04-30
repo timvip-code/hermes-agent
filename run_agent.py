@@ -1242,6 +1242,11 @@ class AIAgent:
         # after each API call.  Accessed by /usage slash command.
         self._rate_limit_state: Optional["RateLimitState"] = None
 
+        # Rate-limit reset tracking — stores the provider-reported reset
+        # timestamp so fallback can use an accurate TTL instead of hardcoded 60s.
+        self._rate_limit_reset_at: Optional[float] = None
+        self._rate_limited_until: float = 0
+
         # Centralized logging — agent.log (INFO+) and errors.log (WARNING+)
         # both live under ~/.hermes/logs/.  Idempotent, so gateway mode
         # (which creates a new AIAgent per message) won't duplicate handlers.
@@ -4027,6 +4032,13 @@ class AIAgent:
                 if value not in (None, ""):
                     context["reset_at"] = value
                     break
+            # Codex / OpenAI rate limit: resets_in_seconds at body top level
+            resets_in_sec = payload.get("resets_in_seconds")
+            if resets_in_sec is not None and "reset_at" not in context:
+                try:
+                    context["reset_at"] = time.time() + float(resets_in_sec)
+                except (TypeError, ValueError):
+                    pass
             retry_after = payload.get("retry_after")
             if retry_after not in (None, "") and "reset_at" not in context:
                 try:
@@ -7387,7 +7399,16 @@ class AIAgent:
             current_provider = (getattr(self, "provider", "") or "").strip().lower()
             primary_provider = ((self._primary_runtime or {}).get("provider") or "").strip().lower()
             if (not fallback_already_active) or (primary_provider and current_provider == primary_provider):
-                self._rate_limited_until = time.monotonic() + 60
+                # Use provider-reported reset time + 60s buffer when
+                # available (e.g. Codex resets_in_seconds).  Falls back
+                # to hardcoded 60s cooldown if the provider didn't
+                # report a reset time.
+                _reset_at = getattr(self, "_rate_limit_reset_at", None)
+                if _reset_at is not None and _reset_at > time.time():
+                    _cooldown = max(60, _reset_at - time.time() + 60)
+                else:
+                    _cooldown = 60
+                self._rate_limited_until = time.monotonic() + _cooldown
         if self._fallback_index >= len(self._fallback_chain):
             return False
 
@@ -11675,6 +11696,15 @@ class AIAgent:
 
                     status_code = getattr(api_error, "status_code", None)
                     error_context = self._extract_api_error_context(api_error)
+
+                    # Store provider-reported rate-limit reset time for
+                    # accurate fallback TTL (instead of hardcoded 60s).
+                    _reset_at = error_context.get("reset_at")
+                    if _reset_at is not None:
+                        try:
+                            self._rate_limit_reset_at = float(_reset_at)
+                        except (TypeError, ValueError):
+                            pass
 
                     # ── Classify the error for structured recovery decisions ──
                     _compressor = getattr(self, "context_compressor", None)
