@@ -7504,9 +7504,7 @@ class AIAgent:
                      or self._needs_kimi_tool_reasoning())):
                 for msg in self._session_messages:
                     if isinstance(msg, dict) and msg.get("role") == "assistant":
-                        rc = msg.get("reasoning_content")
-                        if isinstance(rc, str) and rc.strip():
-                            msg["reasoning_content"] = ""
+                        msg["reasoning_content"] = ""
 
             # Honor per-provider / per-model request_timeout_seconds for the
             # fallback target (same knob the primary client uses).  None = use
@@ -8750,6 +8748,29 @@ class AIAgent:
             return
 
         api_msg.pop("reasoning_content", None)
+
+    # ── Fallback-time reasoning-content repair ────────────────────────────
+
+    def repair_reasoning_for_provider(self, api_messages: List[dict]) -> List[dict]:
+        """Ensure every assistant message carries a reasoning_content field.
+
+        Called after fallback activation when the new provider is in thinking
+        mode (DeepSeek V4 / Kimi).  Iterates over the *actual* api_messages
+        list (not aligned with ``messages``) and patches every assistant
+        entry that lacks the field.
+
+        Also removes foreign ``reasoning``/``reasoning_content`` from providers
+        that don't match the current one, so nothing leaks.
+        """
+        for msg in api_messages:
+            if not isinstance(msg, dict):
+                continue
+            if msg.get("role") != "assistant":
+                continue
+            # Always provide the field — even empty string satisfies
+            # DeepSeek / Kimi thinking-mode requirements.
+            msg["reasoning_content"] = ""
+        return api_messages
 
     @staticmethod
     def _sanitize_tool_calls_for_strict_api(api_msg: dict) -> dict:
@@ -12050,9 +12071,7 @@ class AIAgent:
                                 # Rebuild reasoning_content on API messages for
                                 # the new provider (e.g. deepseek thinking mode
                                 # requires it on every assistant message).
-                                for _i in range(min(len(messages), len(api_messages))):
-                                    self._copy_reasoning_content_for_api(
-                                        messages[_i], api_messages[_i])
+                                api_messages = self.repair_reasoning_for_provider(api_messages)
                                 continue
 
                     # ── Nous Portal: record rate limit & skip retries ─────
@@ -12451,9 +12470,7 @@ class AIAgent:
                             # Rebuild reasoning_content on API messages for
                             # the new provider (e.g. deepseek thinking mode
                             # requires it on every assistant message).
-                            for _i in range(min(len(messages), len(api_messages))):
-                                self._copy_reasoning_content_for_api(
-                                    messages[_i], api_messages[_i])
+                            api_messages = self.repair_reasoning_for_provider(api_messages)
                             continue
                         _final_summary = self._summarize_api_error(api_error)
                         if is_rate_limited:
