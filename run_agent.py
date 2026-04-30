@@ -8710,7 +8710,14 @@ class AIAgent:
         )
 
     def _copy_reasoning_content_for_api(self, source_msg: dict, api_msg: dict) -> None:
-        """Copy provider-facing reasoning fields onto an API replay message."""
+        """Copy provider-facing reasoning fields onto an API replay message.
+
+        DeepSeek V4 / Kimi thinking mode requires reasoning_content on EVERY
+        assistant message in the conversation history (HTTP 400 otherwise).
+        When falling back from a different provider (e.g. GPT-5.5 via Codex
+        Responses), foreign reasoning_content is incompatible — we replace it
+        with the empty-string placeholder the provider expects.
+        """
         if source_msg.get("role") != "assistant":
             return
 
@@ -8719,65 +8726,29 @@ class AIAgent:
             or self._needs_deepseek_tool_reasoning()
         )
 
-        # 1. Explicit reasoning_content already set — preserve it verbatim
-        # (includes DeepSeek/Kimi's own empty-string placeholder written at
-        # creation time, and any valid reasoning content from the same provider).
         existing = source_msg.get("reasoning_content")
-        if isinstance(existing, str):
-            # DeepSeek/Kimi thinking mode: foreign tool-call messages
-            # may carry non-empty reasoning_content from Codex Responses
-            # API that the new provider rejects.  Strip it and let the
-            # remaining cases inject the correct "" placeholder.
-            # DeepSeek's own tool-call messages always have "" (pinned
-            # at creation time), so this only strips foreign leftovers.
-            if (existing
-                and source_msg.get("tool_calls")
-                and self.api_mode == "chat_completions"
-                and needs_thinking_pad):
-                pass  # fall through — inject "" below
-            else:
-                api_msg["reasoning_content"] = existing
-                return
 
-        # 2. Cross-provider poisoned history (#15748): on DeepSeek/Kimi,
-        # if the source turn has tool_calls AND a 'reasoning' field but no
-        # 'reasoning_content' key, the 'reasoning' text was written by a
-        # prior provider (e.g. MiniMax) — DeepSeek's own _build_assistant_message
-        # always pins reasoning_content="" at creation time for tool-call turns,
-        # so the shape (reasoning set, reasoning_content absent, tool_calls
-        # present) is unreachable from same-provider DeepSeek history. Inject
-        # "" to satisfy the API without leaking another provider's chain of
-        # thought to DeepSeek/Kimi.
-        normalized_reasoning = source_msg.get("reasoning")
-        if (
-            needs_thinking_pad
-            and source_msg.get("tool_calls")
-            and isinstance(normalized_reasoning, str)
-            and normalized_reasoning
-        ):
-            api_msg["reasoning_content"] = ""
-            return
-
-        # 3. Healthy session: promote 'reasoning' field to 'reasoning_content'
-        # for providers that use the internal 'reasoning' key.
-        # This must happen BEFORE the DeepSeek/Kimi tool-call check so that
-        # genuine reasoning content is not overwritten by the empty-string
-        # fallback (#15812 regression in PR #15478).
-        if isinstance(normalized_reasoning, str) and normalized_reasoning:
-            api_msg["reasoning_content"] = normalized_reasoning
-            return
-
-        # 4. DeepSeek / Kimi thinking mode: all assistant messages need
-        # reasoning_content. Inject "" to satisfy the provider's requirement
-        # when no explicit reasoning content is present. Covers both
-        # tool-call turns (already-poisoned history with no reasoning at all)
-        # and plain text turns.
         if needs_thinking_pad:
-            api_msg["reasoning_content"] = ""
+            # All assistant messages MUST carry reasoning_content.
+            # Preserve the provider's own empty-string placeholder;
+            # strip everything else (foreign reasoning, missing key).
+            if isinstance(existing, str) and existing == "":
+                api_msg["reasoning_content"] = ""
+            else:
+                api_msg["reasoning_content"] = ""
             return
 
-        # 5. reasoning_content was present but not a string (e.g. None after
-        # context compaction).  Don't pass null to the API.
+        # Non-thinking-mode providers: preserve existing reasoning_content
+        # or promote the internal 'reasoning' field.
+        if isinstance(existing, str):
+            api_msg["reasoning_content"] = existing
+            return
+
+        normalized = source_msg.get("reasoning")
+        if isinstance(normalized, str) and normalized:
+            api_msg["reasoning_content"] = normalized
+            return
+
         api_msg.pop("reasoning_content", None)
 
     @staticmethod
