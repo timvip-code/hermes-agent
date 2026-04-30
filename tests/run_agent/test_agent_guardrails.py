@@ -108,6 +108,22 @@ class TestSanitizeApiMessages:
         assert len(out) == 2
         assert out[1]["tool_call_id"] == "c6"
 
+    def test_multimodal_content_is_preserved_for_vision_preprocessors(self):
+        msgs = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "please inspect"},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}},
+                    {"type": "input_image", "image_url": "https://example.com/next.png"},
+                ],
+            }
+        ]
+        out = AIAgent._sanitize_api_messages(msgs)
+        assert out == msgs
+        assert isinstance(out[0]["content"], list)
+        assert out[0]["content"][1]["type"] == "image_url"
+
 
 # ---------------------------------------------------------------------------
 # Phase 2a — _cap_delegate_task_calls

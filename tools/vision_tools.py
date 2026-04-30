@@ -551,10 +551,14 @@ async def vision_analyze_tool(
         logger.info("Processing image with vision model...")
         
         # Call the vision API via centralized router.
-        # Read timeout from config.yaml (auxiliary.vision.timeout), default 120s.
+        # Read timeout/max_tokens from config.yaml (auxiliary.vision.*).
         # Local vision models (llama.cpp, ollama) can take well over 30s.
+        # Z.AI glm-4v-flash rejects high max_tokens caps with a misleading
+        # 400/code=1210 "API 调用参数有误", although the same image/key/format
+        # works when the output cap is <=1024. Default conservatively.
         vision_timeout = 120.0
         vision_temperature = 0.1
+        vision_max_tokens = 1024
         try:
             from hermes_cli.config import cfg_get, load_config
             _cfg = load_config()
@@ -565,13 +569,16 @@ async def vision_analyze_tool(
             _vtemp = _vision_cfg.get("temperature")
             if _vtemp is not None:
                 vision_temperature = float(_vtemp)
+            _vmax = _vision_cfg.get("max_tokens")
+            if _vmax is not None:
+                vision_max_tokens = int(_vmax)
         except Exception:
             pass
         call_kwargs = {
             "task": "vision",
             "messages": messages,
             "temperature": vision_temperature,
-            "max_tokens": 2000,
+            "max_tokens": vision_max_tokens,
             "timeout": vision_timeout,
         }
         if model:

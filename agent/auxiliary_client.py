@@ -474,6 +474,9 @@ class _CodexCompletionsAdapter:
             if role == "system":
                 instructions = content if isinstance(content, str) else str(content)
             else:
+                if role == "tool":
+                    role = "user"
+                    content = f"[Tool result: {content}]"
                 input_msgs.append({
                     "role": role,
                     "content": _convert_content_for_responses(content),

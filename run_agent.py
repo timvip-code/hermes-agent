@@ -4940,13 +4940,15 @@ class AIAgent:
 
     @staticmethod
     def _sanitize_api_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Fix orphaned tool_call / tool_result pairs before every LLM call.
+        """Fix malformed/orphaned messages before every LLM call.
 
         Runs unconditionally — not gated on whether the context compressor
-        is present — so orphans from session loading or manual message
-        manipulation are always caught.
+        is present — so invalid roles and tool-result orphans from session
+        loading or manual message manipulation are always caught. Native image
+        parts are deliberately preserved here; downstream vision preprocessors
+        decide whether to pass them through or replace them with text fallback.
         """
-        # --- Role allowlist: drop messages with roles the API won't accept ---
+        # Role allowlist: drop messages with roles the API won't accept.
         filtered = []
         for msg in messages:
             role = msg.get("role")

@@ -17,6 +17,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
+def test_agent_cache_idle_ttl_is_24h_for_wechat_long_tasks():
+    from gateway.run import _AGENT_CACHE_IDLE_TTL_SECS
+
+    assert _AGENT_CACHE_IDLE_TTL_SECS == 24 * 60 * 60
+
+
 def _make_runner():
     """Create a minimal GatewayRunner with just the cache infrastructure."""
     from gateway.run import GatewayRunner

@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import os
+import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -284,6 +285,42 @@ class TestWeixinSendMessageIntegration:
         assert _parse_target_ref("weixin", "wxid_test123") == ("wxid_test123", None, True)
         assert _parse_target_ref("weixin", "filehelper") == ("filehelper", None, True)
         assert _parse_target_ref("weixin", "group@chatroom") == ("group@chatroom", None, True)
+
+    @patch("gateway.platforms.weixin.aiohttp.ClientSession")
+    def test_send_weixin_direct_schedules_live_adapter_send_on_owner_loop(self, client_session_mock):
+        owner_loop = asyncio.new_event_loop()
+        owner_thread = threading.Thread(target=owner_loop.run_forever, daemon=True)
+        owner_thread.start()
+
+        live_adapter = _make_adapter()
+        live_adapter._loop = owner_loop
+        live_adapter._send_session = type("Session", (), {"closed": False, "_loop": owner_loop})()
+        live_adapter.format_message = lambda content: content
+        live_adapter.send = AsyncMock(return_value=SendResult(success=True, message_id="msg-1"))
+        client_session_mock.side_effect = AssertionError(
+            "cross-loop live adapter sends should not create a temporary session"
+        )
+        weixin._LIVE_ADAPTERS["test-token"] = live_adapter
+
+        try:
+            result = asyncio.run(
+                weixin.send_weixin_direct(
+                    extra={"account_id": "test-account"},
+                    token="test-token",
+                    chat_id="wxid_test123",
+                    message="hello",
+                )
+            )
+        finally:
+            weixin._LIVE_ADAPTERS.pop("test-token", None)
+            owner_loop.call_soon_threadsafe(owner_loop.stop)
+            owner_thread.join(timeout=2)
+            owner_loop.close()
+
+        assert result["success"] is True
+        assert result["message_id"] == "msg-1"
+        live_adapter.send.assert_awaited_once_with("wxid_test123", "hello")
+        client_session_mock.assert_not_called()
 
     @patch("tools.send_message_tool._send_weixin", new_callable=AsyncMock)
     def test_send_to_platform_routes_weixin_media_to_native_helper(self, send_weixin_mock):
