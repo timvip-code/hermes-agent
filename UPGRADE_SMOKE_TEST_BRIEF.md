@@ -127,7 +127,9 @@ warnings 是 lark/websockets deprecation warning，不是本次补丁失败。
 
 ---
 
-## 4. 你的测试边界
+## 4. 你的测试与修复边界
+
+你不是只读观察员。你是隔离新版 Hermes 的测试/修复工程师。
 
 你可以做：
 
@@ -135,6 +137,9 @@ warnings 是 lark/websockets deprecation warning，不是本次补丁失败。
 - 启动隔离版 Hermes CLI/gateway。
 - 做只读检查。
 - 做真实 Weixin smoke test。
+- **如果发现 bug，在隔离仓库内直接修复。**
+- **为每个 bug 先写失败测试，再做最小修复，再跑验证。**
+- **把隔离仓库内的代码/测试/文档改动提交到当前测试分支。**
 - 写测试报告。
 
 你不可以做：
@@ -143,9 +148,39 @@ warnings 是 lark/websockets deprecation warning，不是本次补丁失败。
 - 不要修改 `/home/tim/.hermes/hermes-agent` 的分支或代码。
 - 不要改 systemd production service 指向。
 - 不要覆盖 Tim 当前生产 gateway。
+- 不要改 `/home/tim/.hermes/config.yaml`、`/home/tim/.hermes/.env`、生产 profiles、生产 skills，除非 Tim 明确授权。
 - 不要把 token、密钥、连接串写进报告；如必须提到，用 `[REDACTED]`。
 
 如果必须启动 gateway，优先用隔离端口/前台临时进程，不要替换现有 systemd 服务。
+
+### 4.1 遇到问题时必须自驱修复
+
+如果 smoke test 发现问题，不要把“让 Tim 转告别人修”作为结论。你必须先在隔离仓库内按下面流程处理：
+
+1. **复现**：保存最小复现命令、日志、错误栈。
+2. **写测试**：在 `tests/` 下添加或修改最小失败测试，先跑出 RED。
+3. **最小修复**：只改隔离仓库内相关代码，不夹带重构。
+4. **验证**：跑新增测试、相关测试、必要的 compile/py_compile。
+5. **提交**：`git add` + `git commit`，commit message 用 `fix:` / `test:` / `docs:` 前缀。
+6. **报告**：在最终报告中写清楚 bug、根因、修改文件、测试结果、commit hash。
+
+允许修复的范围：
+
+```text
+/home/tim/hermes-agent-upgrade-test/**
+```
+
+禁止修复/修改的范围：
+
+```text
+/home/tim/.hermes/hermes-agent/**          # 生产 Hermes 源码
+/home/tim/.hermes/config.yaml             # 生产配置
+/home/tim/.hermes/.env                    # 生产密钥
+/home/tim/.config/systemd/user/**         # 生产 systemd service
+/home/tim/.hermes/agent_bus/**            # 生产 Agent Bus，除非只读检查
+```
+
+如果某个问题必须修改生产配置才能验证，停止并在报告里写：`BLOCKED: requires production config change`，不要擅自改。
 
 ---
 
@@ -393,6 +428,12 @@ systemctl --user status agent-bus-wechat.service --no-pager || true
 ## Errors / Warnings
 - ...
 
+## Fixes Made During Smoke Test
+
+| Issue | Root Cause | Files Changed | Tests Added/Run | Commit | Status |
+|---|---|---|---|---|---|
+| ... | ... | ... | ... | ... | FIXED_IN_ISOLATION / BLOCKED_EXTERNAL |
+
 ## Decision
 - Recommended next step:
 - If PASS: propose controlled production cutover plan.
@@ -461,13 +502,33 @@ hermes update
 
 ## 10. 如果失败，怎么处理
 
-不要乱改。按 systematic debugging：
+不要乱改，但也不要只把问题丢回给 Tim。按 systematic debugging + TDD 在隔离仓库内自驱处理：
 
 1. 保存完整错误日志。
 2. 判断失败点属于：CLI / gateway startup / Weixin receive / Weixin send / proxy / vision / cron。
 3. 只针对一个失败点做根因分析。
-4. 写清楚：现象、复现命令、错误日志、初步根因、建议修复文件。
-5. 如果要改代码，另开明确补丁，不要夹带重构。
+4. 写清楚：现象、复现命令、错误日志、初步根因、涉及文件。
+5. **先写失败测试并确认 RED。**
+6. **做最小修复，只改 `/home/tim/hermes-agent-upgrade-test`。**
+7. **跑新增测试、相关测试、compile/py_compile。**
+8. **把修复 commit 到当前测试分支。**
+9. 再重新跑对应 smoke test。
+
+只有下面情况才允许不修、直接报告 BLOCKED：
+
+- 必须修改生产配置/生产 systemd/生产 gateway 才能继续。
+- 必须新增或泄露密钥/token 才能继续。
+- 需要 Tim 手机端进行人工操作，但 Tim 不在场。
+- 第三方服务不可用，隔离仓库代码无法规避。
+
+最终报告里必须区分：
+
+```text
+FIXED_IN_ISOLATION: 已在隔离仓库修复并提交
+BLOCKED_EXTERNAL: 外部依赖/需要 Tim 操作/需要生产配置授权
+UNFIXED_ROOT_CAUSE_KNOWN: 根因清楚但超出隔离修复范围
+UNINVESTIGATED: 不允许出现，除非时间/权限明确不足
+```
 
 ---
 
