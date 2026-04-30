@@ -12047,6 +12047,12 @@ class AIAgent:
                                 retry_count = 0
                                 compression_attempts = 0
                                 primary_recovery_attempted = False
+                                # Rebuild reasoning_content on API messages for
+                                # the new provider (e.g. deepseek thinking mode
+                                # requires it on every assistant message).
+                                for _i in range(min(len(messages), len(api_messages))):
+                                    self._copy_reasoning_content_for_api(
+                                        messages[_i], api_messages[_i])
                                 continue
 
                     # ── Nous Portal: record rate limit & skip retries ─────
@@ -12442,6 +12448,12 @@ class AIAgent:
                             retry_count = 0
                             compression_attempts = 0
                             primary_recovery_attempted = False
+                            # Rebuild reasoning_content on API messages for
+                            # the new provider (e.g. deepseek thinking mode
+                            # requires it on every assistant message).
+                            for _i in range(min(len(messages), len(api_messages))):
+                                self._copy_reasoning_content_for_api(
+                                    messages[_i], api_messages[_i])
                             continue
                         _final_summary = self._summarize_api_error(api_error)
                         if is_rate_limited:
