@@ -7407,7 +7407,7 @@ class AIAgent:
                 if _reset_at is not None and _reset_at > time.time():
                     _cooldown = max(60, _reset_at - time.time() + 60)
                 else:
-                    _cooldown = 60
+                    _cooldown = 10800  # 3h fallback when provider doesn't report reset time
                 self._rate_limited_until = time.monotonic() + _cooldown
         if self._fallback_index >= len(self._fallback_chain):
             return False
