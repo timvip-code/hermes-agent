@@ -13661,6 +13661,17 @@ class AIAgent:
                             api_messages = self.repair_reasoning_for_provider(api_messages)
                             continue
                         _final_summary = self._summarize_api_error(api_error)
+                        # Append rate-limit reset time in Beijing time when available
+                        _reset_at = error_context.get("reset_at")
+                        if _reset_at is not None:
+                            try:
+                                _reset_ts = float(_reset_at)
+                                from datetime import datetime, timezone, timedelta
+                                _cst = timezone(timedelta(hours=8))
+                                _reset_time = datetime.fromtimestamp(_reset_ts, tz=_cst).strftime("%Y-%m-%d %H:%M:%S CST")
+                                _final_summary += f" (恢复时间: {_reset_time})"
+                            except (TypeError, ValueError, OSError):
+                                pass
                         if is_rate_limited:
                             self._emit_status(f"❌ Rate limited after {max_retries} retries — {_final_summary}")
                         else:
