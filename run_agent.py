@@ -13130,6 +13130,18 @@ class AIAgent:
                             self._vprint(f"{self.log_prefix}   📋 Details: {_err_body_str}", force=True)
                     self._vprint(f"{self.log_prefix}   ⏱️  Elapsed: {elapsed_time:.2f}s  Context: {len(api_messages)} msgs, ~{approx_tokens:,} tokens")
 
+                    # Show rate-limit reset time in Beijing time when available
+                    _reset_at = error_context.get("reset_at")
+                    if _reset_at is not None:
+                        try:
+                            _reset_ts = float(_reset_at)
+                            from datetime import timezone, timedelta
+                            _cst = timezone(timedelta(hours=8))
+                            _reset_time = datetime.fromtimestamp(_reset_ts, tz=_cst).strftime("%Y-%m-%d %H:%M:%S CST")
+                            self._vprint(f"{self.log_prefix}   🕐 恢复时间: {_reset_time}", force=True)
+                        except (TypeError, ValueError, OSError):
+                            pass
+
                     # Actionable hint for OpenRouter "no tool endpoints" error.
                     # This fires regardless of whether fallback succeeds — the
                     # user needs to know WHY their model failed so they can fix
