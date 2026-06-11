@@ -23,8 +23,15 @@ def test_telegram_status_suppresses_auxiliary_and_retry_noise():
         assert _prepare_gateway_status_message(Platform.TELEGRAM, "warn", message) is None
 
 
-def test_non_telegram_status_is_unchanged():
-    """The Telegram quieting policy must not hide CLI/Discord diagnostics."""
+def test_weixin_status_suppresses_mobile_noise():
+    """Weixin should not receive repeated transient compaction/status bubbles."""
+    message = "🗜️ Compacting context — summarizing earlier conversation so I can continue..."
+
+    assert _prepare_gateway_status_message(Platform.WEIXIN, "lifecycle", message) is None
+
+
+def test_non_quiet_status_platform_is_unchanged():
+    """The mobile quieting policy must not hide CLI/Discord diagnostics."""
     message = "⏳ Retrying in 4.2s (attempt 1/3)..."
 
     assert _prepare_gateway_status_message(Platform.DISCORD, "lifecycle", message) == message
