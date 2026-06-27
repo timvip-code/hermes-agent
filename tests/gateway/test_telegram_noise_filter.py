@@ -1,10 +1,40 @@
-"""Telegram-specific gateway filtering for noisy status/error output."""
+"""Gateway noise/secret filtering across chat surfaces (Telegram + siblings)."""
+
+import pytest
 
 from gateway.config import Platform
 from gateway.run import (
     _prepare_gateway_status_message,
     _sanitize_gateway_final_response,
 )
+
+# Every human-facing chat surface that must receive noise-filtered,
+# secret-redacted, provider-error-sanitized output (not just Telegram).
+CHAT_PLATFORMS = [
+    "telegram",
+    "whatsapp",
+    "discord",
+    "slack",
+    "signal",
+    "matrix",
+    "mattermost",
+    "dingtalk",
+    "feishu",
+    "wecom",
+    "weixin",
+    "bluebubbles",
+    "qqbot",
+    "homeassistant",
+    "sms",
+]
+
+NOISY_STATUS_MESSAGES = [
+    "🗜️ Preflight compression check before sending...",
+    "🗜️ Compacting context — summarizing earlier conversation so I can continue...",
+    "⚠ Compression summary failed: upstream error. Inserted a fallback context marker.",
+    "⏱️ Rate limited. Waiting 30.0s (attempt 2/3)...",
+    "⏳ Retrying in 4.2s (attempt 1/3)...",
+]
 
 
 def test_telegram_status_suppresses_auxiliary_and_retry_noise():
@@ -23,20 +53,137 @@ def test_telegram_status_suppresses_auxiliary_and_retry_noise():
         assert _prepare_gateway_status_message(Platform.TELEGRAM, "warn", message) is None
 
 
-def test_weixin_status_keeps_lifecycle_visibility():
-    """Weixin should keep lifecycle status so users can tell the agent is still running."""
-    message = "🗜️ Compacting context — summarizing earlier conversation so I can continue..."
+def test_programmatic_surfaces_keep_raw_status():
+    """Programmatic surfaces (local/api/webhook) must keep raw diagnostics.
 
-    assert _prepare_gateway_status_message(Platform.WEIXIN, "lifecycle", message) == message
-
-
-def test_non_telegram_status_platform_is_unchanged():
-    """The Telegram quieting policy must not hide CLI/Discord/Weixin diagnostics."""
+    Negative case for the invariant: the chat-noise filter must not touch
+    CLI/TUI diagnostics, API JSON, or webhook payloads.
+    """
     message = "⏳ Retrying in 4.2s (attempt 1/3)..."
 
-    assert _prepare_gateway_status_message(Platform.DISCORD, "lifecycle", message) == message
-    assert _prepare_gateway_status_message(Platform.WEIXIN, "lifecycle", message) == message
-    assert _prepare_gateway_status_message("local", "lifecycle", message) == message
+    for platform in ("local", "api_server", "webhook", "msgraph_webhook"):
+        assert (
+            _prepare_gateway_status_message(platform, "lifecycle", message) == message
+        )
+
+
+def _fake_bearer_token() -> str:
+    return "sk-" + "ABCDEF1234567890abcdefghijklmnopqrstuvwxyz0123"
+
+
+def test_weixin_status_keeps_lifecycle_visibility_after_redaction():
+    """Weixin keeps lifecycle status visible, but still redacts secrets first."""
+    token = _fake_bearer_token()
+    message = (
+        "🗜️ Compacting context — summarizing earlier conversation so I can continue... "
+        f"Authorization: Bearer {token}"
+    )
+
+    sanitized = _prepare_gateway_status_message(Platform.WEIXIN, "lifecycle", message)
+
+    assert sanitized is not None
+    assert "Compacting context" in sanitized
+    assert token not in sanitized
+    assert "[REDACTED]" in sanitized
+
+
+def test_weixin_status_rewrites_provider_errors_before_visibility_exception():
+    """Weixin visibility must not bypass provider-error sanitization."""
+    raw = (
+        "❌ API failed after 3 retries — HTTP 400: request blocked because "
+        "Operation contains cybersecurity risk. request_id=req_weixin"
+    )
+
+    sanitized = _prepare_gateway_status_message(Platform.WEIXIN, "lifecycle", raw)
+
+    assert sanitized is not None
+    assert "provider rejected" in sanitized.lower()
+    assert "cybersecurity risk" not in sanitized.lower()
+    assert "HTTP 400" not in sanitized
+    assert "req_weixin" not in sanitized
+
+
+def test_weixin_status_suppresses_auxiliary_provider_failure_noise():
+    """Weixin visibility allowlist must not leak raw auxiliary/provider failures."""
+    raw = (
+        "⚠ Auxiliary title generation failed: HTTP 400: Operation contains "
+        "cybersecurity risk. request_id=req_weixin_aux"
+    )
+
+    assert _prepare_gateway_status_message(Platform.WEIXIN, "warn", raw) is None
+
+
+@pytest.mark.parametrize("platform", [p for p in CHAT_PLATFORMS if p != "weixin"])
+@pytest.mark.parametrize("message", NOISY_STATUS_MESSAGES)
+def test_chat_gateways_except_weixin_suppress_noise(platform, message):
+    """Operational lifecycle/retry noise is suppressed on chat surfaces except Tim's Weixin."""
+    assert _prepare_gateway_status_message(platform, "warn", message) is None
+
+
+@pytest.mark.parametrize("platform", ["whatsapp", "slack", "signal", "matrix"])
+def test_chat_gateways_redact_secret_in_provider_error(platform):
+    """Provider-error bodies carrying secrets must never reach chat users.
+
+    THE security invariant being widened from Telegram (#28533) to all chat
+    surfaces (#39293): a leaked bearer token in a provider error body must be
+    redacted/replaced before delivery on any chat platform.
+    """
+    token = _fake_bearer_token()
+    raw = (
+        "API call failed after 3 retries: HTTP 401 Unauthorized — "
+        f"Authorization: Bearer {token}"
+    )
+
+    sanitized = _sanitize_gateway_final_response(platform, raw)
+
+    assert token not in sanitized
+    assert "HTTP 401" not in sanitized
+    # The user gets the safe provider-error category instead of the raw body.
+    assert "provider" in sanitized.lower()
+
+
+@pytest.mark.parametrize("platform", ["whatsapp", "slack", "signal", "matrix"])
+def test_chat_gateways_redact_secret_in_non_error_body(platform):
+    """Secrets must be redacted even when no provider-error rewrite fires.
+
+    The provider-error case above is rewritten wholesale to a generic
+    category string, so it cannot, on its own, prove the secret-redaction
+    layer works — the rewrite would strip the body regardless. This case
+    feeds ordinary assistant prose that merely *echoes* a bearer token (not
+    a provider-error envelope), so `_redact_gateway_user_facing_secrets` is
+    the only thing standing between the token and the user. Removing the
+    redaction patterns makes this fail (genuine regression guard); the
+    surrounding prose must survive intact.
+    """
+    token = _fake_bearer_token()
+    raw = (
+        "Sure — here is the example request you asked for: "
+        f"curl -H 'Authorization: Bearer {token}' "
+        "https://api.example.com/v1/models"
+    )
+
+    sanitized = _sanitize_gateway_final_response(platform, raw)
+
+    assert token not in sanitized
+    assert "[REDACTED]" in sanitized
+    # Non-secret prose is preserved — redaction is surgical, not a wholesale
+    # rewrite, on bodies that are not provider-error envelopes.
+    assert "here is the example request you asked for" in sanitized
+
+
+def test_plugin_platform_string_suppresses_noise():
+    """Unknown/plugin chat platforms fail closed to the chat-filter path."""
+    message = "⏳ Retrying in 4.2s (attempt 1/3)..."
+
+    assert _prepare_gateway_status_message("irc", "warn", message) is None
+
+
+@pytest.mark.parametrize("platform", CHAT_PLATFORMS)
+def test_chat_gateways_keep_normal_answers(platform):
+    """Normal assistant content must pass through unchanged on chat surfaces."""
+    answer = "Here is the clean summary you asked for."
+
+    assert _sanitize_gateway_final_response(platform, answer) == answer
 
 
 def test_telegram_status_sanitizes_raw_provider_security_errors():
