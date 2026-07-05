@@ -31,6 +31,7 @@ CHAT_PLATFORMS = [
 NOISY_STATUS_MESSAGES = [
     "🗜️ Preflight compression check before sending...",
     "🗜️ Compacting context — summarizing earlier conversation so I can continue...",
+    "⚠️  Session compressed 12 times — accuracy may degrade. Consider /new to start fresh.",
     "⚠ Compression summary failed: upstream error. Inserted a fallback context marker.",
     "⏱️ Rate limited. Waiting 30.0s (attempt 2/3)...",
     "⏳ Retrying in 4.2s (attempt 1/3)...",
@@ -67,56 +68,10 @@ def test_programmatic_surfaces_keep_raw_status():
         )
 
 
-def _fake_bearer_token() -> str:
-    return "sk-" + "ABCDEF1234567890abcdefghijklmnopqrstuvwxyz0123"
-
-
-def test_weixin_status_keeps_lifecycle_visibility_after_redaction():
-    """Weixin keeps lifecycle status visible, but still redacts secrets first."""
-    token = _fake_bearer_token()
-    message = (
-        "🗜️ Compacting context — summarizing earlier conversation so I can continue... "
-        f"Authorization: Bearer {token}"
-    )
-
-    sanitized = _prepare_gateway_status_message(Platform.WEIXIN, "lifecycle", message)
-
-    assert sanitized is not None
-    assert "Compacting context" in sanitized
-    assert token not in sanitized
-    assert "[REDACTED]" in sanitized
-
-
-def test_weixin_status_rewrites_provider_errors_before_visibility_exception():
-    """Weixin visibility must not bypass provider-error sanitization."""
-    raw = (
-        "❌ API failed after 3 retries — HTTP 400: request blocked because "
-        "Operation contains cybersecurity risk. request_id=req_weixin"
-    )
-
-    sanitized = _prepare_gateway_status_message(Platform.WEIXIN, "lifecycle", raw)
-
-    assert sanitized is not None
-    assert "provider rejected" in sanitized.lower()
-    assert "cybersecurity risk" not in sanitized.lower()
-    assert "HTTP 400" not in sanitized
-    assert "req_weixin" not in sanitized
-
-
-def test_weixin_status_suppresses_auxiliary_provider_failure_noise():
-    """Weixin visibility allowlist must not leak raw auxiliary/provider failures."""
-    raw = (
-        "⚠ Auxiliary title generation failed: HTTP 400: Operation contains "
-        "cybersecurity risk. request_id=req_weixin_aux"
-    )
-
-    assert _prepare_gateway_status_message(Platform.WEIXIN, "warn", raw) is None
-
-
-@pytest.mark.parametrize("platform", [p for p in CHAT_PLATFORMS if p != "weixin"])
+@pytest.mark.parametrize("platform", CHAT_PLATFORMS)
 @pytest.mark.parametrize("message", NOISY_STATUS_MESSAGES)
-def test_chat_gateways_except_weixin_suppress_noise(platform, message):
-    """Operational lifecycle/retry noise is suppressed on chat surfaces except Tim's Weixin."""
+def test_all_chat_gateways_suppress_noise(platform, message):
+    """Operational lifecycle/retry noise must be suppressed on every chat surface."""
     assert _prepare_gateway_status_message(platform, "warn", message) is None
 
 
@@ -128,15 +83,15 @@ def test_chat_gateways_redact_secret_in_provider_error(platform):
     surfaces (#39293): a leaked bearer token in a provider error body must be
     redacted/replaced before delivery on any chat platform.
     """
-    token = _fake_bearer_token()
     raw = (
         "API call failed after 3 retries: HTTP 401 Unauthorized — "
-        f"Authorization: Bearer {token}"
+        "Authorization: Bearer sk-ABCDEF0123456789abcdef0123"
     )
 
     sanitized = _sanitize_gateway_final_response(platform, raw)
 
-    assert token not in sanitized
+    assert "sk-ABCDEF0123456789abcdef0123" not in sanitized
+    assert "sk-ABCDEF" not in sanitized
     assert "HTTP 401" not in sanitized
     # The user gets the safe provider-error category instead of the raw body.
     assert "provider" in sanitized.lower()
@@ -155,17 +110,20 @@ def test_chat_gateways_redact_secret_in_non_error_body(platform):
     redaction patterns makes this fail (genuine regression guard); the
     surrounding prose must survive intact.
     """
-    token = _fake_bearer_token()
     raw = (
         "Sure — here is the example request you asked for: "
-        f"curl -H 'Authorization: Bearer {token}' "
+        "curl -H 'Authorization: Bearer sk-ABCDEF0123456789abcdef0123' "
         "https://api.example.com/v1/models"
     )
 
     sanitized = _sanitize_gateway_final_response(platform, raw)
 
-    assert token not in sanitized
-    assert "[REDACTED]" in sanitized
+    assert "sk-ABCDEF0123456789abcdef0123" not in sanitized
+    assert "sk-ABCDEF" not in sanitized
+    # The secret body is gone — assert the invariant, not the specific mask
+    # marker. The outbound redactor delegates to redact_sensitive_text (#23810),
+    # which masks as `***`/partial; the local pattern fallback uses `[REDACTED]`.
+    assert "***" in sanitized or "[REDACTED]" in sanitized
     # Non-secret prose is preserved — redaction is surgical, not a wholesale
     # rewrite, on bodies that are not provider-error envelopes.
     assert "here is the example request you asked for" in sanitized
@@ -236,3 +194,41 @@ def test_telegram_final_response_keeps_normal_answers():
     answer = "Here is the clean summary you asked for."
 
     assert _sanitize_gateway_final_response(Platform.TELEGRAM, answer) == answer
+
+
+# Synthetic credential shapes from #23810. Bodies are placeholder gibberish —
+# never real tokens — but they match the canonical redaction patterns. The
+# outbound gateway redactor previously used a narrow local pattern subset that
+# leaked the GitHub fine-grained PAT and Telegram bot-token shapes; it now
+# delegates to agent.redact.redact_sensitive_text, the authoritative redactor
+# already used for logs/tool-output/approval prompts.
+_ISSUE_23810_SECRET_SHAPES = {
+    "openai_sk": "sk-" + "a1b2c3d4e5f6a7b8c9d0",
+    "github_fine_grained_pat": "github_pat_" + "1A" * 41,
+    "github_classic_pat": "ghp_" + "Ab3Cd4Ef5Gh6Ij7Kl8Mn9Op0Qr1St2Uv3Wx",
+    "telegram_bot_token": "bot1234567890:" + "AAH" * 13 + "x",
+    "openrouter_v1": "sk-or-v1-" + "Z9" * 36 + "q",
+}
+
+
+@pytest.mark.parametrize("platform", CHAT_PLATFORMS)
+@pytest.mark.parametrize("shape_name", sorted(_ISSUE_23810_SECRET_SHAPES))
+def test_chat_gateways_redact_all_issue_23810_credential_shapes(platform, shape_name):
+    """Outbound chat must mask every credential shape the banner promises.
+
+    Regression guard for #23810: the gateway claimed "chat responses are
+    scrubbed before delivery", but the outbound redactor used a divergent
+    narrow pattern set that leaked the GitHub fine-grained PAT and Telegram
+    bot-token shapes verbatim. Feed each shape as ordinary assistant prose
+    (not a provider-error envelope, so no wholesale rewrite fires) and assert
+    the secret body never reaches the user while surrounding prose survives.
+    """
+    secret = _ISSUE_23810_SECRET_SHAPES[shape_name]
+    raw = f"Sure, here is the token you asked me to echo: {secret} — done."
+
+    sanitized = _sanitize_gateway_final_response(platform, raw)
+
+    assert secret not in sanitized, f"{shape_name} leaked verbatim on {platform}"
+    # Prose around the secret is preserved — redaction is surgical.
+    assert "here is the token you asked me to echo" in sanitized
+    assert sanitized.endswith("done.")
