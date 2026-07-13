@@ -1970,6 +1970,19 @@ def detect_provider_for_model(
     if _model_in_provider_catalog(name.lower(), _provider_keys(current_provider)):
         return None
 
+    # The current provider's live catalog can be newer than Hermes' static
+    # snapshot.  Check it before consulting OpenRouter, otherwise a freshly
+    # released Codex model such as ``gpt-5.6-terra`` is found only in
+    # OpenRouter's catalog and silently rerouted there as
+    # ``openai/gpt-5.6-terra`` even though Codex already exposes the bare ID.
+    # Catalog discovery already has provider-specific caching/fallbacks.
+    try:
+        current_models = provider_model_ids(normalize_provider(current_provider))
+    except Exception:
+        current_models = []
+    if any(name.lower() == model.lower() for model in current_models):
+        return None
+
     # --- Step 2: check OpenRouter catalog ---
     # First try exact match (handles provider/model format)
     or_slug = _find_openrouter_slug(name)

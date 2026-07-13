@@ -255,6 +255,18 @@ class TestDetectProviderForModel:
         """Models belonging to the current provider should not trigger a switch."""
         assert detect_provider_for_model("gpt-5.3-codex", "openai-codex") is None
 
+    def test_live_codex_model_is_not_hijacked_by_openrouter(self):
+        """A newly discovered Codex model must stay on Codex even when the
+        same bare model name exists in OpenRouter's live catalog."""
+        with patch(
+            "hermes_cli.models.provider_model_ids",
+            return_value=["gpt-5.6-sol", "gpt-5.6-terra"],
+        ), patch(
+            "hermes_cli.models.fetch_openrouter_models",
+            return_value=[("openai/gpt-5.6-terra", "")],
+        ):
+            assert detect_provider_for_model("gpt-5.6-terra", "openai-codex") is None
+
     def test_short_alias_resolves_to_static_model(self):
         """Short aliases (e.g. sonnet) should resolve without network lookups."""
         with patch(
