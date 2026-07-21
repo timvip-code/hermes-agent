@@ -1983,6 +1983,24 @@ def detect_provider_for_model(
     if any(name.lower() == model.lower() for model in current_models):
         return None
 
+    # A bare model ID may belong to a native provider other than the current
+    # one. Prefer Codex's live catalog over OpenRouter's vendor-prefixed mirror:
+    # switching from DeepSeek with `/model gpt-5.6-sol` must select native
+    # openai-codex, not silently persist openrouter/openai/gpt-5.6-sol.
+    normalized_current = normalize_provider(current_provider)
+    is_custom_current = normalized_current == "custom" or normalized_current.startswith("custom:")
+    if (
+        "/" not in name
+        and normalized_current != "openai-codex"
+        and not is_custom_current
+    ):
+        try:
+            codex_models = provider_model_ids("openai-codex")
+        except Exception:
+            codex_models = []
+        if any(name.lower() == model.lower() for model in codex_models):
+            return ("openai-codex", name)
+
     # --- Step 2: check OpenRouter catalog ---
     # First try exact match (handles provider/model format)
     or_slug = _find_openrouter_slug(name)

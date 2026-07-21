@@ -267,6 +267,26 @@ class TestDetectProviderForModel:
         ):
             assert detect_provider_for_model("gpt-5.6-terra", "openai-codex") is None
 
+    def test_live_codex_model_beats_openrouter_when_switching_from_other_provider(self):
+        """A bare Codex model selected from DeepSeek must route to native
+        openai-codex rather than be vendor-prefixed and sent to OpenRouter."""
+        def provider_models(provider):
+            if provider == "openai-codex":
+                return ["gpt-5.6-sol", "gpt-5.6-terra"]
+            return []
+
+        with patch(
+            "hermes_cli.models.provider_model_ids",
+            side_effect=provider_models,
+        ), patch(
+            "hermes_cli.models.fetch_openrouter_models",
+            return_value=[("openai/gpt-5.6-sol", "")],
+        ):
+            assert detect_provider_for_model("gpt-5.6-sol", "deepseek") == (
+                "openai-codex",
+                "gpt-5.6-sol",
+            )
+
     def test_short_alias_resolves_to_static_model(self):
         """Short aliases (e.g. sonnet) should resolve without network lookups."""
         with patch(
